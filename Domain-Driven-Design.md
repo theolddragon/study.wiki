@@ -365,3 +365,351 @@
     + 사용자가 직접 생성
     + 도메인 로직으로 생성
     + DB를 이용한 일련번호 사용
+
+
+
+# 5. 리포지터리의 조회 기능(JPA 중심)
+
+## 검색을 위한 스펙
+* 애그리거트를 찾을 때 식별자를 이용하는 것이 기본
+* 식별자 외에 여러 다양한 조건으로 애그리거트를 찾아야 할 때
+    - 검색 조건이 고정되어 있고 단순하면 특정 조건을 조회하는 기능을 작성
+    - 검색 조건의 조합이 다양할 경우 스펙(Specification)을 이용해서 문제을 해결
+        + 스펙(Specification) 인터페이스
+    ```java
+    public interface Specification<T> {
+
+        /**
+	 * 검사 대상 객체가 조건을 충족하면 true를 리턴
+         *                       그렇지 않으면 false를 리턴
+	 * @param agg : 검사 대상이 되는 애그리거트 객체
+	 * @return  
+	 */
+        public boolean isSatisfiedBy(T agg);
+    }
+    ```
+        + 리포지터리는 스펙을 전달받아 애그리거트를 걸래내는 용도로 사용
+        
+* 스펙 조합
+    - 스펙의 장점은 조합
+        + 두 스펙을 AND 연산자나 OR 연산자로 조합해서 새로운 스펙을 만들 수 있음
+        + 조합한 스펙을 다시 조합해서 더 복잡한 스펙을 만들 수 있음
+
+## JPA를 위한 스펙 구현
+* JPA는 다양한 검새 조건을 조합하기 위해 CriteriaBuilder와 Predicate를 사용함
+* JPA를 위한 스펙은 CriteriaBuilder와 Predicate를 이용해서 검색 조건을 구현
+    - JPA 리포지터를 위한 Specification 인터페이스
+ ```java
+public interface Specification<T> {
+    Predicate toPredicate(Root<T> root, CriteriaBuilder cd);
+}
+```
+    - Order 애그리거트의 orderer로 검색하기 위한 스펙 구현
+```java
+public class OrdererSpec implements Specification<Order> {
+    private String ordererId;
+
+    public OrdererSpec(String ordererId) {
+        this.ordererId = ordererId;
+    }
+
+    @Override
+    public Predicate toPredicate(Root<Order> root, CriteriaBuilder cb) {
+        return cb.equal(root.get(Order_.orderer)
+                            .get(Orderer_.memberId).get(MemberId_.id),
+                        ordererId);
+    }
+}
+```
+    - Specification 구현 클래스를 개별적으로 만들지 않고 별도 클래스에 스펙 생성 기능을 모아도 됨
+```java
+public class OrderSpecs {
+    public static Specification<Order> orderer(String ordererId) {
+        return (root, cb) -> cb.equal(
+            root.get(Order_.orderer).get(Orderer_.memberId).get(MemberId_.id),
+            ordererId);
+    }
+
+    public static Specification<Order> between(Date from, Date to) {
+        return (root, cb) -> cb.between(root.get(Order_.orderDate), from, to);
+    }
+}
+```
+
+## AND/OR 스펙 조합을 위한 구현
+* AND를 위한 JPA 스펙
+'''java
+public class AndSpecification<T> impletments Specification<T> {
+    private List<Specification<T>> specs;
+
+    public AndSpecification<Specification<T> ... specs) {
+        this.specs = Arrays.asList(specs);
+    }
+
+    @Override
+    public Predicate toPredicate(Root<T> root, CriteriaBuilder cb) {
+        Predicate[] predicates = specs.stream()
+            .map(spec -> spec.toPredicate(root, cb))
+            .toArray(size -> new Predicate[size]);
+        return cb.and(predicates);
+    }
+}
+'''
+* OR를 위한 JPA 스펙
+'''java
+public class OrSpecification<T> impletments Specification<T> {
+    private List<Specification<T>> specs;
+
+    public OrSpecification<Specification<T> ... specs) {
+        this.specs = Arrays.asList(specs);
+    }
+
+    @Override
+    public Predicate toPredicate(Root<T> root, CriteriaBuilder cb) {
+        Predicate[] predicates = specs.stream()
+            .map(spec -> spec.toPredicate(root, cb))
+            .toArray(Predicate[]::new);
+        return cb.or(predicates);
+    }
+}
+'''
+
+### 스펙을 사용하는 JPA 리포지터리 구현
+* 리포지터리 인터페이스는 스펙을 사용하는 메서드를 제공
+```java
+public interface OrderRepository {
+    public List<Order> findAll(Specification<Order> spec);
+    ... 
+}
+```
+* 스펙을 이용해서 검색을 수행하는 JPA 리포지터리 구현
+```java
+@Repository
+public class JpaOrderRepository implements OrderRepository {
+    @PersistenceContext
+    private EntityManager entityManager;
+
+    @Override
+    public List<Order> findAll(Specification<Order> spec) {
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Order> criteriaQuery = cb.createQuery(Order.class);
+
+        //검색 조건 대상이 되는 루트를 생성
+        Root<Order> root = creiteriaQuery.from(Order.class);
+
+        //파라미터로 전달받은 스펙을 이용해서 Predicate를 생성
+        Predicate predicate = spec.toPredicate(root, cb);
+
+        //쿼리의 조건으로 생성한 Predicate를 전달
+        criteriaQuery.where(predicate);
+
+        //정렬 순서를 지정
+        criteriaQuery.orderBy(
+            cb.desc(root.get(Order_.number).get(OrderNo_.number)));
+        TypedQuery<Order> query = entityManger.createQuery(criteriaQuery);
+        return query.getResultList();
+    }
+}
+```
+
+## 정렬 구현
+* 정렬 순서가 고정된 경우에는 CriteriaQuery#orderBy()나 JPQL의 order by 절을 이용해서 정렬 순서를 지정
+* 정렬 순서를 응용 서비스에서 결정하는 경우에는 정렬 순서를 리포지터리에 전달할 수 있어야 함
+    - 문자열 사용, 이를 위해서는 문자열을 JPA Order로 변환을 위한 보조 클래스를 구현해야 함
+        + 문자열로 전달받은 정렬 값을 Order로 변환하는 코드 구현 예시
+```java
+@Repository
+public class JpaOrderRepository implements OrderRepository {
+    @PersistenceContext
+    private EntityManager entityManager;
+
+    @Override
+    public List<Order> findAll(Specification<Order> spec, String ... orders) {
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Order> criteriaQuery = cb.createQuery(Order.class);
+        Root<Order> root = creiteriaQuery.from(Order.class);
+        Predicate predicate = spec.toPredicate(root, cb);
+        criteriaQuery.where(predicate);
+
+        if(orders.length > 0) {
+            criteriaQuery.orderBy(JpaQueryUtils.toJpaOrders(root, cb, orders));
+        }
+        TypedQuery<Order> query = entityManger.createQuery(criteriaQuery);
+        return query.getResultList();
+    }
+}
+```
+        + 문자열을 Order로 변경해 주는 JpaQueryUtils 보조 클래스
+```java
+public class JpaQueryUtils {
+
+   public static <T> List<Order> toJpaOrders(Root<T> root, CriteriaBuilder cb, String ... orders) {
+       if(orders == null || orders.length == 0) return Collections.emptyList();
+
+       return Arrays.stream(orders)
+                    .map(orderStr -> toJpaOrder(root, cb, orderStr))
+                    .collect(toList());
+   }
+
+   private static <T> Order toJpaOrder(Root<T> root, CriteriaBuilder cb, String orderStr) {
+       String[] orderClause = orderStr.split(" ");
+       boolean ascending = true;
+       if(orderClause.length == 2 && orderClause[1].equalsIgnoreCase("desc")) {
+           ascending = false;
+       }
+
+       String[] paths = orderClause[0].split("\\.");
+       Path<Object> path = root.get(paths[0]);
+       for(int i=1; i<paths.length; i++) {
+           path = path.get(paths[i]);
+       }
+       return ascending ? cb.asc(path) : cb.desc(path);
+   }
+}
+```
+        + JPQL의 order by 절을 생성하기 위한 JpaQueryUtils 클래스의 메서드
+```java
+public class JpaQueryUtils {
+    public static String toJPQLOrderBy(String alias, String ... orders) {
+        if(orders == null || orders.length == 0) return "";
+        String orderParts = Array.stream(orders)
+                                 .map(order -> alias + "." + order)
+                                 .collect(joining(", "));
+        return "order by " + orderParts;
+    }
+}
+```
+
+## 페이징과 개수 구하기 구현
+* JPA 쿼리는 페이징을 위해 setFirstResult()와 setMaxResults() 메서드를 제공함
+```java
+@Override
+public List<Order> findByOrdererId(String ordererId, int startRow, int fetchSize) {
+    TypedQuery<Order> query = entitiyManager.createQuery(
+        "select o from Order o " + 
+            "where o.orderer.memberId.id = :ordererId " + 
+            "order by o.number.number desc"),
+        Order.class);
+    query.setParameter("ordererId", ordererId);
+    query.setFirstResult(startRow);    //읽어올 첫 번째 행 번호를 지정(0부터 시작)
+    query.setMaxResults(fetchSize);    //읽어올 행 개수를 지정
+    return query.getResultList();
+);
+}
+```
+* JPQL을 이용한 전체 애그리거트 개수 구하기
+```java
+@Override
+public Long countsAll() {
+    TypedQuery<Long> query = entityManager.createQuery(
+        "select count(o) from Order o", Long.class);
+    return query.getSingleResult();
+}
+```
+* Specification을 이용해서 특정 조건을 충족하는 애그리거트의 개수 구하기
+```java
+@Override
+public Long counts(Specification<Order> spec) { 
+    CriteriaBuilder cb = entityManger.getCriteriaBuilder();
+    CriteriaQuery<Long> criteriaQuery = cb.createQuery(Long.class);
+    Root<Order> root = criteriaQuery.from(Order.class);
+    criteriaQuery.select(cb.count(root)).where(spec.toPredictae(root, cb));
+    TypedQuery<Long> query = entityManager,createQuery(criteriaQuery);
+    return query.getSingleResult();
+}
+```
+
+## 조회 전용 기능 구현
+* 리포지터리는 애그리거트의 저장소를 표현하는 것으로서 다음 용도로 리포지터리를 사용하는 것은 적합하지 않음
+    - 여러 애그리거트를 조합해서 한 화면에 보여주는 데이터 제공
+    - 각종 통계 데이터 제공
+* JPA와 하이버네이트를 사용해서 조회 전용 기능 구현
+    - 동적 인스턴스 생성
+    - 하이버네이트의 @SubSelect 확장 기능
+    - 네이티브 쿼리
+
+### 동적 인스턴스 생성
+* JPA는 쿼리 결과에서 임의의 객체를 동적으로 생성할 수 있는 기능을 제공
+```java
+@Repository
+public class JpaOrderViewDao implements OrderViewDao {
+    @PersistenceContext
+    private EntityManager em;
+
+    @Override
+    public List<OrderView> selectByOrderer(String ordererId) {
+        String selectQuery = 
+            "select new com.myshop.order.application.dto.OrderView(o, m, p) " + 
+            "from Order o join o.orderLines ol, Member m, Product p " +
+            "where o.orderer.memberId.id = :ordererId  " + 
+            "and o.orderer.member_id = m.id " + 
+            "and index(ol) = 0 " + 
+            "and ol.productId = p.id " + 
+            "order by o.number.number desc";
+
+        TypedQuery<OrderView> query = 
+            em.createQuery(selectQuery, OrderView.class);
+        query.setParameter("ordererId", ordererId);
+        return query.getResultList();
+    }
+}
+```
+* 조회 전용 모델의 생성자에 인자로 전달
+```java
+public class OrderView {
+    private String number;
+    private long totalAmounts;
+    ...
+    private String productName;
+
+    public class OrderView(Order order, Member member, Product product) {
+        this.number = order.getNumber().getNumber();
+        this.totalAmounts = order.getTotalAmounts().getValue(); 
+        ...
+        this.productName = product.getName();
+    }
+    .... // get 메서드
+}
+```
+    - 표현 영역을 통해 사용자에게 데이터를 보여주기 위함
+    - 모델의 개별 프로퍼티를 생성자에 전달 가능
+
+### 하이버네이트 @Subselect 사용
+* 쿼리 결과를 @Entity로 매핑할 수 있는 유용한 기능을 제공
+```java
+@Entity
+@Immutable
+@Subselect("select o.order_number as number, " + 
+    "o.orderer_id, o.orderer_name, o.total_amounts, " +
+    "o.receiver_name, o.state, o.order_date, " + 
+    "p.product_id, p.name as product_name " + 
+    "from purchase_order o inner join order_line ol " + 
+    "    on o.order_number = ol.order_number " + 
+    "    cross join product p " + 
+    "where ol.line_idx = 0 and ol.product_id = p.product_id"
+)
+@Synchronize({"purchase_order", "order_line", "product"})
+public class OrderSummary {
+    @Id
+    private String number;
+    private String ordererId;
+    private String ordererName;
+    private int totalAmounts;
+    private String receiverName;
+    private String state;
+    @Temporal(TempralType.TIMESTAMP)
+    @Column(name = "orderDate")
+    private Date orderDate;
+    private String productId;
+    private String productName;
+
+    protected OrderSummary() {
+    }
+    ... // get 메서드
+}
+```
+    - @Subselect는 조회(select) 쿼리를 값으로 가짐. 이 쿼리의 결과를 매핑할 테이블처럼 사용
+        + 수정 불가. 실수로 수정하면 하이버네이트는 변경 내역을 반영하는 update 쿼리를 실행함
+    - @Immutable을 사용하면 하이버네이트는 해당 엔티티의 매핑 필드/프로퍼티가 변경되어도 DB에 반영하지 않고 무시함
+    - @Synchronize는 해당 엔티티와 관련된 테이블 목록을 명시
+        + 엔티티를 로딩하기 전에 지정한 테이블과 관련된 변경이 발생하면 플러시를 먼저함
