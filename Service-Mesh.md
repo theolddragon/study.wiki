@@ -89,6 +89,18 @@
 
 
 
+# SOA - ESB와 비교
+
+* Service Oriented Architecture(SOA)는 비즈니스 로직에 집중하고 도메인 중심으로 서비스를 분화하는 등등, MicroService Architecture와 유사한 점이 많음
+
+* SOA는 분산처리 환경에서 발생하는 문제를 해결하기 위해 Enterprise Service Bus(ESB)를 도입함
+
+* <b>분산 처리 환경에서의 문제를 기본 Application의 외부에서 해결하려고 한 점</b>이 ESB와 Service Mesh의 유사한 점
+
+* ESB는 중앙집중형으로 공통 기능의 비대화에 따른 문제를 제대로 해소하지 못함<br/>
+  Service Mesh는 각 MicroService 앞단에 경량화 Proxy를 배치하는 방법으로 공통 기능 처리를 분산화함
+
+
 
 
 
